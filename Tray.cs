@@ -27,12 +27,14 @@ internal sealed class Tray : ApplicationContext
         icon.ContextMenuStrip = menu;
         icon.Visible = true;
         icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) menu.Show(Cursor.Position); };
-        standard.Click += (_, _) => Bind(false, true);
-        alternate.Click += (_, _) => Bind(true, true);
+        standard.Click += (_, _) => Bind(Layout.Default, true);
+        alternate.Click += (_, _) => Bind(Layout.Alternate, true);
         toggle.Click += (_, _) => Send(Command.Toggle);
         next.Click += (_, _) => Send(Command.Next);
         status.Click += (_, _) => Send(null);
         keys.Pressed += cmd => Send(cmd);
+        keys.Adjust += AdjustVolume;
+        menu.Items.Add("自定义快捷键…", null, (_, _) => EditKeys());
         var layouts = new ToolStripMenuItem("快捷键方案");
         layouts.DropDownItems.AddRange(new ToolStripItem[] { standard, alternate });
         menu.Items.AddRange(new ToolStripItem[] { toggle, next, status, new ToolStripSeparator(), layouts, login });
@@ -44,10 +46,11 @@ internal sealed class Tray : ApplicationContext
             else key.SetValue(AppName, Exe);
             login.Checked = Equals(key.GetValue(AppName), Exe);
         });
-        bool alt = false;
-        Safe(() => alt = File.Exists(Preference) && File.ReadAllText(Preference).Trim() == "alternate");
+        var selected = Layout.Default;
+        Safe(() => selected = File.Exists(Preference) ? Layout.Decode(File.ReadAllText(Preference)) : Layout.Default);
         Safe(() => login.Checked = Equals(Registry.CurrentUser.OpenSubKey(RunKey)?.GetValue(AppName), Exe));
-        Bind(alt, false);
+        Bind(selected, false);
+
     }
 
     private void Safe(Action action)
@@ -55,22 +58,83 @@ internal sealed class Tray : ApplicationContext
         try { action(); } catch (Exception e) { Notice(e.Message); }
     }
 
-    private void Bind(bool alt, bool save)
+    private bool adjusting;
+    private long lastWarning = -10000;
+
+    private async void AdjustVolume(int direction)
     {
-        string? problem = keys.Bind(alt);
-        if (problem != null) Notice(problem);
-        standard.Checked = keys.Active && !keys.Alternate;
-        alternate.Checked = keys.Active && keys.Alternate;
-        toggle.Text = "播放 / 暂停    " + (keys.Active ? Hotkeys.Key(keys.Alternate, 0) : "快捷键未启用");
-        next.Text = "下一首    " + (keys.Active ? Hotkeys.Key(keys.Alternate, 1) : "快捷键未启用");
-        icon.Text = "Apple Music Controller · " + (keys.Active ? (keys.Alternate ? alternate.Text : standard.Text) : "按键冲突");
-        if (save && problem == null) Safe(() =>
+        if (closed || adjusting) return;
+        adjusting = true;
+        try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(Preference)!);
-            File.WriteAllText(Preference, alt ? "alternate" : "default");
-        });
+            int level = await Task.Run(() => MusicVolume.ReadOrStep(direction));
+            if (closed) return;
+            if (level < 0) Warn("未找到 Apple Music 音量会话，请先播放歌曲。");
+            else icon.Text = $"Apple Music · 应用音量 {level}%";
+        }
+        catch (Exception ex) { Warn(ex.Message); }
+        finally { adjusting = false; }
     }
 
+    private void Warn(string message)
+    {
+        long now = Environment.TickCount64;
+        if (now - lastWarning < 10000) return;
+        lastWarning = now;
+        Notice(message);
+    }
+
+    private void EditKeys()
+    {
+        if (editor != null) { editor.Activate(); return; }
+        var original = keys.Current;
+        keys.Suspend();
+        using var dialog = new KeyEditor(original, value => Bind(value, true));
+        editor = dialog;
+        menu.Enabled = false;
+        try { dialog.ShowDialog(); }
+        finally
+        {
+            editor = null;
+            menu.Enabled = true;
+            if (!closed && !keys.Active)
+            {
+                Bind(original, false);
+
+            }
+        }
+    }
+
+    private KeyEditor? editor;
+
+    private string? Bind(Layout layout, bool save)
+    {
+        var original = keys.Current;
+        bool wasActive = keys.Active;
+        string? problem = keys.Bind(layout);
+        if (save && problem == null)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Preference)!);
+                File.WriteAllText(Preference + ".tmp", layout.Encode());
+                File.Move(Preference + ".tmp", Preference, true);
+            }
+            catch (Exception ex)
+            {
+                keys.Suspend();
+                if (wasActive) keys.Bind(original);
+                problem = ex.Message;
+            }
+        }
+        standard.Checked = keys.Active && keys.Current == Layout.Default;
+        alternate.Checked = keys.Active && keys.Current == Layout.Alternate;
+        toggle.Text = "播放 / 暂停（长按音量 +）    " + (keys.Active ? Layout.Label(keys.Current.First) : "未注册");
+        next.Text = "下一首（长按音量 −）    " + (keys.Active ? Layout.Label(keys.Current.Second) : "未注册");
+        icon.Text = keys.Active ? "Apple Music Controller" : "Apple Music Controller · 按键冲突";
+        if (problem != null && editor == null) Notice(problem);
+        return problem;
+    }
     private void Notice(string message)
     {
         if (!closed) icon.ShowBalloonTip(2500, "Apple Music Controller", message, ToolTipIcon.Info);

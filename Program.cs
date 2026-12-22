@@ -10,7 +10,7 @@ internal static class Program
         if (args.Contains("--diagnose"))
         {
             Console.OutputEncoding = Encoding.UTF8;
-            try { Console.WriteLine(Player.Run(null).WaitAsync(TimeSpan.FromSeconds(8)).GetAwaiter().GetResult()); return 0; }
+            try { Console.WriteLine("Apple Music session volume (-1 = unavailable): " + MusicVolume.ReadOrStep(0)); Console.WriteLine(Player.Run(null).WaitAsync(TimeSpan.FromSeconds(8)).GetAwaiter().GetResult()); return 0; }
             catch (Exception ex) { Console.WriteLine(ex.Message); return 1; }
         }
         ApplicationConfiguration.Initialize();
